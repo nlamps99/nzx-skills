@@ -88,6 +88,7 @@ def build_codex_chat_toml(home: Path, effort: str = "high") -> str:
     lines.extend(
         [
             f"model_reasoning_effort = {_toml_val(effort)}",
+            'model_verbosity = "high"',
             f"model_instructions_file = {_toml_val(str(prompt_path))}",
             'approval_policy = "never"',
             'sandbox_mode = "read-only"',
