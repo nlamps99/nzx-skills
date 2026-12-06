@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Setup & verify isolated zero-tool pure-chat CLIs (agychat + codexchat).
+
+Creates isolated pure-chat wrappers without modifying your daily ~/.codex config:
+  - ~/.gemini/config/agents/chat/agent.md + ~/.local/bin/agychat
+  - ~/.codex-chat/{config.toml,prompt.md} + ~/.local/bin/codexchat
+
+Usage:
+  python3 setup_pure_chat.py --dry-run
+  python3 setup_pure_chat.py --install
+  python3 setup_pure_chat.py --verify
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+PURE_PROMPT = (
+    "你是一个专注深度思考、逻辑推敲和文字打磨的对话伙伴。"
+    "直接、平实地讨论问题，不要套用软件工程汇报模板。\n"
+)
+
+AGY_AGENT_MD = f"""---
+name: chat
+description: 纯净对话与深度思考模式（无文件/终端工具与工程模板干扰）
+tools: []
+mainAgent: true
+subagent: false
+commandExecutionPolicy: off
+mcpServers: []
+skills: []
+---
+{PURE_PROMPT}"""
+
+AGYCHAT_SH = """#!/usr/bin/env sh
+mkdir -p "$HOME/.agy-empty"
+cd "$HOME/.agy-empty" || exit 1
+exec agy --agent chat "$@"
+"""
+
+CODEXCHAT_SH = """#!/usr/bin/env sh
+clean_path=$(printf "%s" "$PATH" | tr ':' '\\n' | grep -v 'cmux-cli-shims' | paste -sd ':' -)
+export PATH="$clean_path"
+export CODEX_HOME="$HOME/.codex-chat"
+mkdir -p "$HOME/.codex-empty"
+cd "$HOME/.codex-empty" || exit 1
+if [ "${1:-}" = "exec" ] || [ "${1:-}" = "e" ]; then
+  shift
+  exec codex exec --skip-git-repo-check "$@"
+else
+  exec codex --no-daemon "$@"
+fi
+"""
+
+
+def _toml_val(val: object) -> str:
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, (int, float)):
+        return str(val)
+    if isinstance(val, str):
+        return json.dumps(val, ensure_ascii=False)
+    if isinstance(val, list):
+        return "[" + ", ".join(_toml_val(x) for x in val) + "]"
+    raise TypeError(f"Unsupported TOML scalar/list value: {type(val)}")
+
+
+def build_codex_chat_toml(home: Path, effort: str = "high") -> str:
+    src_cfg = home / ".codex" / "config.toml"
+    parsed: dict = {}
+    if src_cfg.exists():
+        parsed = tomllib.loads(src_cfg.read_text(encoding="utf-8"))
+
+    lines: list[str] = []
+    for key in ("model", "model_catalog_json", "model_provider"):
+        if key in parsed:
+            lines.append(f"{key} = {_toml_val(parsed[key])}")
+
+    prompt_path = home / ".codex-chat" / "prompt.md"
+    lines.extend(
+        [
+            f"model_reasoning_effort = {_toml_val(effort)}",
+            f"model_instructions_file = {_toml_val(str(prompt_path))}",
+            'approval_policy = "never"',
+            'sandbox_mode = "read-only"',
+            "project_doc_max_bytes = 0",
+            "suppress_unstable_features_warning = true",
+            'web_search = "disabled"',
+            "",
+            "[agents]",
+            "enabled = false",
+        ]
+    )
+
+    providers = parsed.get("model_providers")
+    if isinstance(providers, dict):
+        selected = parsed.get("model_provider")
+        names = [selected] if isinstance(selected, str) and selected in providers else list(providers.keys())
+        for name in names:
+            table = providers.get(name)
+            if not isinstance(table, dict):
+                continue
+            lines.append("")
+            lines.append(f"[model_providers.{name}]")
+            for k, v in table.items():
+                if isinstance(v, (bool, int, float, str, list)):
+                    lines.append(f"{k} = {_toml_val(v)}")
+
+    lines.extend(
+        [
+            "",
+            "[features]",
+            "daemon_auto_start = false",
+            "plugins = false",
+            "apps = false",
+            "shell_tool = false",
+            "unified_exec = false",
+            "computer_use = false",
+            "browser_use = false",
+            "browser_use_external = false",
+            "multi_agent_v2 = false",
+            "image_generation = false",
+            "view_image = false",
+            "sleep_tool = false",
+            "goals = false",
+            "hooks = false",
+            "code_mode_host = false",
+            "skip_host_skill_discovery = true",
+            "omit_skill_descriptions = true",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _write_exec(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _ensure_symlink(src: Path, dst: Path) -> None:
+    if not src.exists():
+        return
+    if dst.is_symlink() or dst.exists():
+        if dst.is_symlink() and dst.resolve() == src.resolve():
+            return
+        dst.unlink()
+    dst.symlink_to(src)
+
+
+def install(home: Path, effort: str, force: bool) -> None:
+    bin_dir = home / ".local" / "bin"
+    has_agy = shutil.which("agy") is not None
+    has_codex = shutil.which("codex") is not None
+
+    if has_agy:
+        agent_md = home / ".gemini" / "config" / "agents" / "chat" / "agent.md"
+        agychat_bin = bin_dir / "agychat"
+        if force or not agent_md.exists():
+            agent_md.parent.mkdir(parents=True, exist_ok=True)
+            agent_md.write_text(AGY_AGENT_MD, encoding="utf-8")
+            print(f"[ok] Wrote {agent_md}")
+        else:
+            print(f"[skip] Exists: {agent_md} (pass --force to overwrite)")
+
+        if force or not agychat_bin.exists():
+            _write_exec(agychat_bin, AGYCHAT_SH)
+            print(f"[ok] Wrote executable {agychat_bin}")
+        else:
+            print(f"[skip] Exists: {agychat_bin} (pass --force to overwrite)")
+    else:
+        print("[info] 'agy' not found in PATH; skipped agychat setup.")
+
+    if has_codex:
+        chat_home = home / ".codex-chat"
+        chat_home.mkdir(parents=True, exist_ok=True)
+        src_codex = home / ".codex"
+        for item in ("auth.json", ".cockpit_codex_auth.json", "model-catalogs"):
+            _ensure_symlink(src_codex / item, chat_home / item)
+
+        prompt_md = chat_home / "prompt.md"
+        cfg_toml = chat_home / "config.toml"
+        codexchat_bin = bin_dir / "codexchat"
+
+        if force or not prompt_md.exists():
+            prompt_md.write_text(PURE_PROMPT, encoding="utf-8")
+            print(f"[ok] Wrote {prompt_md}")
+        if force or not cfg_toml.exists():
+            cfg_toml.write_text(build_codex_chat_toml(home, effort=effort), encoding="utf-8")
+            cfg_toml.chmod(0o600)
+            print(f"[ok] Wrote {cfg_toml} (mode 0600)")
+        else:
+            print(f"[skip] Exists: {cfg_toml} (pass --force to overwrite)")
+
+        if force or not codexchat_bin.exists():
+            _write_exec(codexchat_bin, CODEXCHAT_SH)
+            print(f"[ok] Wrote executable {codexchat_bin}")
+        else:
+            print(f"[skip] Exists: {codexchat_bin} (pass --force to overwrite)")
+    else:
+        print("[info] 'codex' not found in PATH; skipped codexchat setup.")
+
+
+def _probe_codex_tokens(cmd: list[str], cwd: Path) -> int | None:
+    proc = subprocess.run(
+        cmd,
+        input="回复两个字：正常\n",
+        text=True,
+        cwd=str(cwd),
+        capture_output=True,
+        timeout=90,
+    )
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            evt = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if evt.get("type") == "turn.completed" and isinstance(evt.get("usage"), dict):
+            return evt["usage"].get("input_tokens")
+    return None
+
+
+def verify(home: Path) -> None:
+    codex_bin = shutil.which("codex")
+    codexchat_bin = home / ".local" / "bin" / "codexchat"
+    agychat_bin = home / ".local" / "bin" / "agychat"
+
+    if agychat_bin.exists():
+        print(f"[check] agychat present at {agychat_bin}")
+    if not codex_bin or not codexchat_bin.exists():
+        print("[info] codex or ~/.local/bin/codexchat missing; skipping input_tokens benchmark.")
+        return
+
+    print("[bench] Running fixed low-effort probe ('回复两个字：正常')...")
+    cwd = Path.cwd()
+    repo_tok = _probe_codex_tokens(
+        [codex_bin, "exec", "--ephemeral", "--skip-git-repo-check", "-c", 'model_reasoning_effort="low"', "--json", "-"],
+        cwd=cwd,
+    )
+    tmp_tok = _probe_codex_tokens(
+        [codex_bin, "exec", "--ephemeral", "--skip-git-repo-check", "-c", 'model_reasoning_effort="low"', "--json", "-"],
+        cwd=Path("/tmp"),
+    )
+    clean_tok = _probe_codex_tokens(
+        [str(codexchat_bin), "exec", "--ephemeral", "-c", 'model_reasoning_effort="low"', "--json", "-"],
+        cwd=Path("/tmp"),
+    )
+
+    print("\n| 运行方式 | 单轮 input_tokens |")
+    print("| --- | --- |")
+    print(f"| 当前目录默认 codex ({cwd.name}) | {repo_tok if repo_tok is not None else 'N/A'} |")
+    print(f"| /tmp 空目录默认 codex | {tmp_tok if tmp_tok is not None else 'N/A'} |")
+    print(f"| 空杯纯聊 codexchat | {clean_tok if clean_tok is not None else 'N/A'} |")
+    if repo_tok and clean_tok:
+        saved = repo_tok - clean_tok
+        pct = saved / repo_tok * 100
+        print(f"\n[ok] Stripped {saved:,} background input tokens (-{pct:.1f}%).")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Install or verify agychat + codexchat pure-chat wrappers.")
+    parser.add_argument("--dry-run", action="store_true", help="Preview targets without writing files or leaking secrets.")
+    parser.add_argument("--install", action="store_true", help="Create pure-chat configs and wrapper binaries.")
+    parser.add_argument("--force", action="store_true", help="Overwrite existing wrapper files during --install.")
+    parser.add_argument("--verify", action="store_true", help="Run single-turn input_tokens benchmark.")
+    parser.add_argument("--effort", default="high", choices=["low", "medium", "high", "max"], help="Default reasoning effort for codexchat.")
+    args = parser.parse_args()
+
+    if not (args.dry_run or args.install or args.verify):
+        parser.print_help()
+        return 0
+
+    home = Path.home()
+    if args.dry_run:
+        print("Targets:")
+        print(f"  - {home / '.gemini/config/agents/chat/agent.md'}")
+        print(f"  - {home / '.local/bin/agychat'}")
+        print(f"  - {home / '.codex-chat/prompt.md'}")
+        print(f"  - {home / '.codex-chat/config.toml'} (inherits provider routing from ~/.codex/config.toml)")
+        print(f"  - {home / '.local/bin/codexchat'}")
+
+    if args.install:
+        install(home, effort=args.effort, force=args.force)
+    if args.verify:
+        verify(home)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
