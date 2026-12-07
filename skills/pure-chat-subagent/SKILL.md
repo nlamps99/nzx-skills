@@ -143,7 +143,7 @@ Agent 工具起的子代理（general-purpose、Explore、Plan 等）只是换�
 ### 验壳
 
 - 新机器上，或 codex、agy 升级后，先跑一次 `--verify`。`codexchat` 单轮 `input_tokens` 应只有几百；如果到了几千，说明新版本又加了注入，用 `CODEX_HOME=~/.codex-chat codex debug prompt-input "测试"` 看实际发给模型的每一块。
-- `agychat` 用 `agychat --output-format json -p "回复两个字：正常"` 看 `usage.input_tokens`。agy 有一段自带的系统说明去不掉，几千属于正常；要确认的是里面没有仓库规则和历史对话。
+- `agychat` 用 `agychat --output-format json -p "回复两个字：正常"` 看 `usage.input_tokens`，应在五百以内。到了几千，说明 `chat` agent 还在加载全局技能（如 `~/.agents/skills` 里的整套技能清单）和 agy 自带的文档产物、消息、行为准则、沟通风格等段落：在 `agent.md` 的 frontmatter 里加 `inheritCustomizations: false`（不继承全局技能、规则、插件、子代理和 MCP）和 `excludeDefaultComponents: true`（去掉默认段落和内置工具）。剩下的几百是每轮附带的本地时间、换模型说明和一个后台任务工具 `manage_task`，后者关不掉。
 
 ---
 
