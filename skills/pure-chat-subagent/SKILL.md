@@ -1,7 +1,7 @@
 ---
 name: pure-chat-subagent
 description: 在 CLI Work 模式中配置并调度“零工具、零工程规则、零历史”的空杯纯聊子代理（agychat + codexchat，也叫空杯参谋），用于思路推敲、方案评审、大纲打磨、去 AI 味盲审与双模型交叉重写；含 Claude Code 主代理的具体调法。当用户提到“空杯参谋”“空杯子代理”“纯聊模式”“agychat”“codexchat”“双模型互改”“剥离 CLI 外壳”，需要一份没看过当前讨论的独立意见，或在终端 Agent 里觉得文字干瘪、想切回纯聊天质感时使用。
-version: 0.2.0
+version: 0.3.0
 ---
 
 # 空杯纯聊子代理（Work + Pure-Chat Hybrid）
@@ -17,7 +17,7 @@ CLI 工具内置的子代理（如 `agy` 的 `self` 或常规 `Task` 子代理�
 3. 二十多个文件读写、终端执行、桌面/浏览器控制工具与 MCP 的 JSON Schema；
 4. 常驻插件与本地 Skills 列表。
 
-实测同一句“回复两个字：正常”（固定 `low` 推理档），默认 Work 模式单轮 `input_tokens` 常在 20,000 以上；切成独立空目录 + 零工具 + 纯对话提示词的空杯进程后，单轮 `input_tokens` 可压到约 600（砍掉 97% 以上的背景工程噪音），讨论立意、拆解模糊问题和改写中文长文时不再动辄滑向 `1-2-3` 汇报腔。
+实测同一句“回复两个字：正常”（固定 `low` 推理档），默认 Work 模式单轮 `input_tokens` 常在 20,000 以上；切成独立空目录 + 零工具 + 纯对话提示词的空杯进程后，单轮 `input_tokens` 可压到几百以内（codex 0.170 实测：默认 18,076 → `codexchat` 102；agy：默认 9,123 → `agychat` 432），砍掉 95% 以上的背景工程噪音，讨论立意、拆解模糊问题和改写中文长文时不再动辄滑向 `1-2-3` 汇报腔。
 
 ---
 
@@ -36,7 +36,7 @@ python3 ~/.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py --install
 python3 ~/.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py --verify
 ```
 
-> 如果本机从仓库目录引用该 Skill，将路径替换为对应目录（如 `.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py`；Claude Code 装在 `~/.claude/skills/pure-chat-subagent/`，见下文“在 Claude Code 里用空杯”）。`--install` 只从用户现有的 `~/.codex/config.toml` 动态继承模型与 Provider 路由并软链 `auth.json`，不会硬编码任何密钥，也不会改动日常写代码用的 `~/.codex/`。
+> 如果本机从仓库目录引用该 Skill，将路径替换为对应目录（如 `.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py`；Claude Code 装在 `~/.claude/skills/pure-chat-subagent/`，见下文“在 Claude Code 里用空杯”）。`--install` 只从用户现有的 `~/.codex/config.toml` 动态继承模型与 Provider 路由并软链 `auth.json`，不会硬编码任何密钥，也不会改动日常写代码用的 `~/.codex/`。新版 codex（实测 0.170）即使关掉所有工具开关，模型目录里的 `tool_mode = code_mode_only` 仍会带出 JavaScript exec/wait 和几个实验工具，还会注入权限、协作模式、环境说明和全局技能清单；脚本会用 `codex debug models` 生成去掉工具的本地模型目录 `~/.codex-chat/model-catalog.json`，并关掉这几段注入。`agychat` 的 agent 设了 `inheritCustomizations: false` 和 `excludeDefaultComponents: true`，不继承全局技能、规则、插件，也不带 agy 默认的说明段落。codex 或 agy 升级后重跑 `--install --force` 再 `--verify`。
 
 安装完成后确保 `~/.local/bin` 在 `PATH` 中，即可在任意目录直接使用：
 

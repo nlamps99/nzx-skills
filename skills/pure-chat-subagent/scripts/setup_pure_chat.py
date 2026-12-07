@@ -3,7 +3,7 @@
 
 Creates isolated pure-chat wrappers without modifying your daily ~/.codex config:
   - ~/.gemini/config/agents/chat/agent.md + ~/.local/bin/agychat
-  - ~/.codex-chat/{config.toml,prompt.md} + ~/.local/bin/codexchat
+  - ~/.codex-chat/{config.toml,prompt.md,model-catalog.json} + ~/.local/bin/codexchat
 
 Usage:
   python3 setup_pure_chat.py --dry-run
@@ -37,6 +37,8 @@ subagent: false
 commandExecutionPolicy: off
 mcpServers: []
 skills: []
+inheritCustomizations: false
+excludeDefaultComponents: true
 ---
 {PURE_PROMPT}"""
 
@@ -73,7 +75,30 @@ def _toml_val(val: object) -> str:
     raise TypeError(f"Unsupported TOML scalar/list value: {type(val)}")
 
 
-def build_codex_chat_toml(home: Path, effort: str = "high") -> str:
+def build_tool_free_catalog(home: Path) -> Path | None:
+    """Write ~/.codex-chat/model-catalog.json: the current model catalog with tools stripped.
+
+    Newer codex (seen on 0.170) ships models with `tool_mode = code_mode_only`, which adds a
+    JavaScript exec/wait toolset plus experimental tools even when every tool feature is off.
+    Clearing `tool_mode`, `experimental_supported_tools` and `apply_patch_tool_type` removes them.
+    Returns None (and keeps the old behaviour) when this codex has no `debug models`.
+    """
+    proc = subprocess.run(["codex", "debug", "models"], capture_output=True, text=True, timeout=120)
+    if proc.returncode != 0:
+        print("[warn] 'codex debug models' failed; codexchat keeps the default model catalog (tool schemas may remain).")
+        return None
+    catalog = json.loads(proc.stdout)
+    for model in catalog.get("models", []):
+        model["tool_mode"] = None
+        model["experimental_supported_tools"] = []
+        model["apply_patch_tool_type"] = None
+    out = home / ".codex-chat" / "model-catalog.json"
+    out.write_text(json.dumps(catalog, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"[ok] Wrote {out} ({len(catalog.get('models', []))} models, tools stripped)")
+    return out
+
+
+def build_codex_chat_toml(home: Path, effort: str = "high", catalog_path: Path | None = None) -> str:
     src_cfg = home / ".codex" / "config.toml"
     parsed: dict = {}
     if src_cfg.exists():
@@ -81,7 +106,9 @@ def build_codex_chat_toml(home: Path, effort: str = "high") -> str:
 
     lines: list[str] = []
     for key in ("model", "model_catalog_json", "model_provider"):
-        if key in parsed:
+        if key == "model_catalog_json" and catalog_path is not None:
+            lines.append(f"{key} = {_toml_val(str(catalog_path))}")
+        elif key in parsed:
             lines.append(f"{key} = {_toml_val(parsed[key])}")
 
     prompt_path = home / ".codex-chat" / "prompt.md"
@@ -95,8 +122,23 @@ def build_codex_chat_toml(home: Path, effort: str = "high") -> str:
             "project_doc_max_bytes = 0",
             "suppress_unstable_features_warning = true",
             'web_search = "disabled"',
+            # 不注入权限/沙箱说明、协作模式说明和 <environment_context>（cwd、shell、日期）
+            "include_permissions_instructions = false",
+            "include_collaboration_mode_instructions = false",
+            "include_environment_context = false",
             "",
             "[agents]",
+            "enabled = false",
+            "",
+            # 不往提示里列 ~/.agents/skills 等目录下的技能，也不加载自带的系统技能
+            "[skills]",
+            "include_instructions = false",
+            "",
+            "[skills.bundled]",
+            "enabled = false",
+            "",
+            # 去掉 request_user_input 工具
+            "[tools.experimental_request_user_input]",
             "enabled = false",
         ]
     )
@@ -196,7 +238,8 @@ def install(home: Path, effort: str, force: bool) -> None:
             prompt_md.write_text(PURE_PROMPT, encoding="utf-8")
             print(f"[ok] Wrote {prompt_md}")
         if force or not cfg_toml.exists():
-            cfg_toml.write_text(build_codex_chat_toml(home, effort=effort), encoding="utf-8")
+            catalog_path = build_tool_free_catalog(home)
+            cfg_toml.write_text(build_codex_chat_toml(home, effort=effort, catalog_path=catalog_path), encoding="utf-8")
             cfg_toml.chmod(0o600)
             print(f"[ok] Wrote {cfg_toml} (mode 0600)")
         else:
@@ -233,13 +276,32 @@ def _probe_codex_tokens(cmd: list[str], cwd: Path) -> int | None:
     return None
 
 
+def _probe_agy_tokens(cmd: list[str], cwd: Path) -> int | None:
+    proc = subprocess.run(cmd, text=True, cwd=str(cwd), capture_output=True, timeout=180)
+    try:
+        usage = json.loads(proc.stdout).get("usage") or {}
+    except json.JSONDecodeError:
+        return None
+    return usage.get("input_tokens")
+
+
 def verify(home: Path) -> None:
     codex_bin = shutil.which("codex")
+    agy_bin = shutil.which("agy")
     codexchat_bin = home / ".local" / "bin" / "codexchat"
     agychat_bin = home / ".local" / "bin" / "agychat"
 
-    if agychat_bin.exists():
-        print(f"[check] agychat present at {agychat_bin}")
+    if agy_bin and agychat_bin.exists():
+        print("[bench] agy probe ('回复两个字：正常', --effort low)...")
+        probe = ["--disable-slash-commands", "--effort", "low", "--output-format", "json", "-p", "回复两个字：正常"]
+        agy_tok = _probe_agy_tokens([agy_bin, *probe], cwd=Path("/tmp"))
+        agychat_tok = _probe_agy_tokens([str(agychat_bin), *probe], cwd=Path("/tmp"))
+        print("\n| 运行方式 | 单轮 input_tokens |")
+        print("| --- | --- |")
+        print(f"| /tmp 空目录默认 agy | {agy_tok if agy_tok is not None else 'N/A'} |")
+        print(f"| 空杯纯聊 agychat | {agychat_tok if agychat_tok is not None else 'N/A'} |\n")
+    elif agychat_bin.exists():
+        print(f"[check] agychat present at {agychat_bin} (agy not in PATH; skipped probe)")
     if not codex_bin or not codexchat_bin.exists():
         print("[info] codex or ~/.local/bin/codexchat missing; skipping input_tokens benchmark.")
         return
@@ -290,6 +352,7 @@ def main() -> int:
         print(f"  - {home / '.local/bin/agychat'}")
         print(f"  - {home / '.codex-chat/prompt.md'}")
         print(f"  - {home / '.codex-chat/config.toml'} (inherits provider routing from ~/.codex/config.toml)")
+        print(f"  - {home / '.codex-chat/model-catalog.json'} (current model catalog with tool schemas stripped)")
         print(f"  - {home / '.local/bin/codexchat'}")
 
     if args.install:
