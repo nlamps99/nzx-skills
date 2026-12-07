@@ -1,7 +1,7 @@
 ---
 name: pure-chat-subagent
-description: 在 CLI Work 模式中配置并调度“零工具、零工程规则、零历史”的空杯纯聊子代理（agychat + codexchat），用于思路推敲、大纲打磨、去 AI 味盲审与双模型交叉重写。当用户提到“空杯子代理”“纯聊模式”“agychat”“codexchat”“双模型互改”“剥离 CLI 外壳”或在终端 Agent 里觉得文字干瘪、想切回纯聊天质感时使用。
-version: 0.1.0
+description: 在 CLI Work 模式中配置并调度“零工具、零工程规则、零历史”的空杯纯聊子代理（agychat + codexchat，也叫空杯参谋），用于思路推敲、方案评审、大纲打磨、去 AI 味盲审与双模型交叉重写；含 Claude Code 主代理的具体调法。当用户提到“空杯参谋”“空杯子代理”“纯聊模式”“agychat”“codexchat”“双模型互改”“剥离 CLI 外壳”，需要一份没看过当前讨论的独立意见，或在终端 Agent 里觉得文字干瘪、想切回纯聊天质感时使用。
+version: 0.2.0
 ---
 
 # 空杯纯聊子代理（Work + Pure-Chat Hybrid）
@@ -36,7 +36,7 @@ python3 ~/.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py --install
 python3 ~/.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py --verify
 ```
 
-> 如果本机从仓库目录引用该 Skill，将路径替换为对应目录（如 `.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py`）。`--install` 只从用户现有的 `~/.codex/config.toml` 动态继承模型与 Provider 路由并软链 `auth.json`，不会硬编码任何密钥，也不会改动日常写代码用的 `~/.codex/`。
+> 如果本机从仓库目录引用该 Skill，将路径替换为对应目录（如 `.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py`；Claude Code 装在 `~/.claude/skills/pure-chat-subagent/`，见下文“在 Claude Code 里用空杯”）。`--install` 只从用户现有的 `~/.codex/config.toml` 动态继承模型与 Provider 路由并软链 `auth.json`，不会硬编码任何密钥，也不会改动日常写代码用的 `~/.codex/`。
 
 安装完成后确保 `~/.local/bin` 在 `PATH` 中，即可在任意目录直接使用：
 
@@ -88,6 +88,62 @@ python3 ~/.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py --verify
    - 将终稿写回仓库文件；
    - 如安装了 `deslop-writing`，运行 `scan_slop.py <终稿> --before <初稿>` 校验数字、百分比、限定词有无漂移；
    - 涉及前端/公众号排版时，在本地跑渲染预览确认最终视觉效果。
+
+---
+
+## 在 Claude Code 里用空杯（Claude 专用）
+
+Claude Code 本身就是 Work 主代理：它凑材料、调空杯、核实，最后落盘。下面是它的具体调法。
+
+### 安装位置
+
+```bash
+python3 ~/code/nzx-skills/scripts/install.py --target claude --skill pure-chat-subagent   # 软链到 ~/.claude/skills/
+python3 ~/.claude/skills/pure-chat-subagent/scripts/setup_pure_chat.py --install
+python3 ~/.claude/skills/pure-chat-subagent/scripts/setup_pure_chat.py --verify
+```
+
+### 为什么不用 Agent 工具的子代理
+
+Agent 工具起的子代理（general-purpose、Explore、Plan 等）只是换了一段新对话：仍在当前仓库启动，带着整套工具说明和面向写代码的系统提示；`fork` 还会继承主对话的全部上下文。要一份“没看过我们讨论”的独立意见，就用 Bash 调 `agychat` 和 `codexchat`。
+
+### 调用流程
+
+1. **写数据包**：用 Write 写进会话的 scratchpad 目录（系统提示里给出的那个），一件事一个目录，如 `<scratchpad>/kongbei/<主题>/packet.md`。不要写进仓库；没有 scratchpad 时才用 `/tmp`。数据包包含三块：
+   - 背景一段，事实与数字（每条注明出处）；
+   - 硬约束，以及已经否决的方案和否决理由（免得空杯换个名字再提）；
+   - 要它回答的具体问题，以及输出要求（先结论后理由，写出最可能推翻方案的证据和最强的竞争解释）。
+
+   三条底线：
+   - **不写主代理自己的结论和倾向。** 要它评审一个方案时，把方案当一份提案给，不说是谁提的、主代理怎么看，否则它容易顺着说。
+   - **空杯读不到文件，也上不了网。** 要用的原文、表格、代码片段直接贴进去，不要只给路径或链接。
+   - **数据包会原样发给外部模型服务。** 不放密钥、服务器地址、个人信息和未脱敏的用户数据，发出前用 grep 查一遍。
+
+2. **并行调两个空杯**：放在同一个 Bash 调用里，设 `run_in_background: true`：
+
+   ```bash
+   P="<scratchpad>/kongbei/<主题>"
+   agychat --disable-slash-commands -p "$(cat "$P/packet.md")" > "$P/agy.md" 2> "$P/agy.err" &
+   codexchat exec --ephemeral -o "$P/codex.md" - < "$P/packet.md" > "$P/codex.log" 2>&1 &
+   wait
+   ```
+
+   - Bash 前台调用最长 10 分钟，`codexchat` 用高推理档处理长数据包常要 5–10 分钟，所以放后台跑，等完成通知再读，不要 sleep 轮询。几百字的小问题可以前台跑，`timeout` 设为 `600000`。
+   - 等的时候继续做不依赖结果的事（查原文、核数字），并告诉用户正在请空杯看。
+   - 换模型或推理档：`agychat --model <名字> --effort high`（`agy models` 列出可选模型），`codexchat exec -c model_reasoning_effort='"xhigh"' ...`。主代理是 Claude 时，`agychat` 最好选非 Claude 的模型，这样三方各来自一个模型家族。
+
+3. **读结果**：先看退出码和 `agy.err`、`codex.log`，再用 Read 读完整的 `agy.md` 和 `codex.md`。只成功了一边，就照实说只有一边的意见，不当成双盲。
+
+4. **核实再收敛**：两边都提到的点先看；有分歧的，由主代理判断并写出理由。空杯凭记忆说的论文、数字、命令参数，一律回本地文件或用 WebSearch 核实；核不到的不用，也不转述。
+
+5. **汇报分清来源**：写明哪条意见来自 `agychat`、哪条来自 `codexchat`、核实后是否成立、主代理同不同意。不整段转贴空杯原文，也不把它们的话说成自己的结论。
+
+6. **多轮**：每次调用都是新进程、零历史。下一轮把上一轮的要点、核实后的更正和新问题写进新数据包；交叉互改（模式 3）时把两份输出一起放进去。
+
+### 验壳
+
+- 新机器上，或 codex、agy 升级后，先跑一次 `--verify`。`codexchat` 单轮 `input_tokens` 应只有几百；如果到了几千，说明新版本又加了注入，用 `CODEX_HOME=~/.codex-chat codex debug prompt-input "测试"` 看实际发给模型的每一块。
+- `agychat` 用 `agychat --output-format json -p "回复两个字：正常"` 看 `usage.input_tokens`。agy 有一段自带的系统说明去不掉，几千属于正常；要确认的是里面没有仓库规则和历史对话。
 
 ---
 
