@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Setup & verify isolated zero-tool pure-chat CLIs (agychat + codexchat).
+"""Setup & verify isolated zero-tool pure-chat CLIs (agychat + codexchat + claudechat).
 
 Creates isolated pure-chat wrappers without modifying your daily ~/.codex config:
   - ~/.gemini/config/agents/chat/agent.md + ~/.local/bin/agychat
   - ~/.codex-chat/{config.toml,prompt.md,model-catalog.json} + ~/.local/bin/codexchat
+  - ~/.claude-chat/prompt.md + ~/.local/bin/claudechat (Claude Code print mode, uses your Claude login)
 
 Usage:
   python3 setup_pure_chat.py --dry-run
@@ -42,10 +43,23 @@ excludeDefaultComponents: true
 ---
 {PURE_PROMPT}"""
 
-AGYCHAT_SH = """#!/usr/bin/env sh
+def agychat_sh(model: str | None) -> str:
+    model_flag = f" --model {model}" if model else ""
+    return f"""#!/usr/bin/env sh
 mkdir -p "$HOME/.agy-empty"
 cd "$HOME/.agy-empty" || exit 1
-exec agy --agent chat "$@"
+exec agy --agent chat{model_flag} "$@"
+"""
+
+
+def claudechat_sh(model: str, effort: str) -> str:
+    # --bare 会跳过钥匙串，订阅登录读不到，所以不用；--setting-sources "" 不加载 user/project/local 设置（钩子、插件、权限）
+    return f"""#!/usr/bin/env sh
+mkdir -p "$HOME/.claude-empty"
+cd "$HOME/.claude-empty" || exit 1
+exec claude -p --tools "" --system-prompt "$(cat "$HOME/.claude-chat/prompt.md")" \\
+  --disable-slash-commands --strict-mcp-config --setting-sources "" \\
+  --no-session-persistence --model {model} --effort {effort} "$@"
 """
 
 CODEXCHAT_SH = """#!/usr/bin/env sh
@@ -98,7 +112,9 @@ def build_tool_free_catalog(home: Path) -> Path | None:
     return out
 
 
-def build_codex_chat_toml(home: Path, effort: str = "high", catalog_path: Path | None = None) -> str:
+def build_codex_chat_toml(
+    home: Path, effort: str = "high", catalog_path: Path | None = None, model: str | None = None
+) -> str:
     src_cfg = home / ".codex" / "config.toml"
     parsed: dict = {}
     if src_cfg.exists():
@@ -108,6 +124,8 @@ def build_codex_chat_toml(home: Path, effort: str = "high", catalog_path: Path |
     for key in ("model", "model_catalog_json", "model_provider"):
         if key == "model_catalog_json" and catalog_path is not None:
             lines.append(f"{key} = {_toml_val(str(catalog_path))}")
+        elif key == "model" and model:
+            lines.append(f"{key} = {_toml_val(model)}")
         elif key in parsed:
             lines.append(f"{key} = {_toml_val(parsed[key])}")
 
@@ -200,7 +218,15 @@ def _ensure_symlink(src: Path, dst: Path) -> None:
     dst.symlink_to(src)
 
 
-def install(home: Path, effort: str, force: bool) -> None:
+def install(
+    home: Path,
+    effort: str,
+    force: bool,
+    codex_model: str | None = None,
+    agy_model: str | None = None,
+    claude_model: str = "fable",
+    claude_effort: str = "high",
+) -> None:
     bin_dir = home / ".local" / "bin"
     has_agy = shutil.which("agy") is not None
     has_codex = shutil.which("codex") is not None
@@ -216,7 +242,7 @@ def install(home: Path, effort: str, force: bool) -> None:
             print(f"[skip] Exists: {agent_md} (pass --force to overwrite)")
 
         if force or not agychat_bin.exists():
-            _write_exec(agychat_bin, AGYCHAT_SH)
+            _write_exec(agychat_bin, agychat_sh(agy_model))
             print(f"[ok] Wrote executable {agychat_bin}")
         else:
             print(f"[skip] Exists: {agychat_bin} (pass --force to overwrite)")
@@ -239,7 +265,10 @@ def install(home: Path, effort: str, force: bool) -> None:
             print(f"[ok] Wrote {prompt_md}")
         if force or not cfg_toml.exists():
             catalog_path = build_tool_free_catalog(home)
-            cfg_toml.write_text(build_codex_chat_toml(home, effort=effort, catalog_path=catalog_path), encoding="utf-8")
+            cfg_toml.write_text(
+                build_codex_chat_toml(home, effort=effort, catalog_path=catalog_path, model=codex_model),
+                encoding="utf-8",
+            )
             cfg_toml.chmod(0o600)
             print(f"[ok] Wrote {cfg_toml} (mode 0600)")
         else:
@@ -252,6 +281,22 @@ def install(home: Path, effort: str, force: bool) -> None:
             print(f"[skip] Exists: {codexchat_bin} (pass --force to overwrite)")
     else:
         print("[info] 'codex' not found in PATH; skipped codexchat setup.")
+
+    if shutil.which("claude") is not None:
+        claude_home = home / ".claude-chat"
+        claude_home.mkdir(parents=True, exist_ok=True)
+        prompt_md = claude_home / "prompt.md"
+        claudechat_bin = bin_dir / "claudechat"
+        if force or not prompt_md.exists():
+            prompt_md.write_text(PURE_PROMPT, encoding="utf-8")
+            print(f"[ok] Wrote {prompt_md}")
+        if force or not claudechat_bin.exists():
+            _write_exec(claudechat_bin, claudechat_sh(claude_model, claude_effort))
+            print(f"[ok] Wrote executable {claudechat_bin} (model {claude_model}, effort {claude_effort})")
+        else:
+            print(f"[skip] Exists: {claudechat_bin} (pass --force to overwrite)")
+    else:
+        print("[info] 'claude' not found in PATH; skipped claudechat setup.")
 
 
 def _probe_codex_tokens(cmd: list[str], cwd: Path) -> int | None:
@@ -285,6 +330,16 @@ def _probe_agy_tokens(cmd: list[str], cwd: Path) -> int | None:
     return usage.get("input_tokens")
 
 
+def _probe_claude_tokens(cmd: list[str], cwd: Path) -> int | None:
+    proc = subprocess.run(cmd, input="回复两个字：正常", text=True, cwd=str(cwd), capture_output=True, timeout=300)
+    try:
+        usage = json.loads(proc.stdout).get("usage") or {}
+    except json.JSONDecodeError:
+        return None
+    keys = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    return sum(int(usage.get(k) or 0) for k in keys) or None
+
+
 def verify(home: Path) -> None:
     codex_bin = shutil.which("codex")
     agy_bin = shutil.which("agy")
@@ -292,8 +347,9 @@ def verify(home: Path) -> None:
     agychat_bin = home / ".local" / "bin" / "agychat"
 
     if agy_bin and agychat_bin.exists():
-        print("[bench] agy probe ('回复两个字：正常', --effort low)...")
-        probe = ["--disable-slash-commands", "--effort", "low", "--output-format", "json", "-p", "回复两个字：正常"]
+        print("[bench] agy probe ('回复两个字：正常')...")
+        # 不传 --effort：agychat 若用 --agy-model 固定了模型，再传 --effort 会被 agy 判为冲突（档位写在模型 id 里）
+        probe = ["--disable-slash-commands", "--output-format", "json", "-p", "回复两个字：正常"]
         agy_tok = _probe_agy_tokens([agy_bin, *probe], cwd=Path("/tmp"))
         agychat_tok = _probe_agy_tokens([str(agychat_bin), *probe], cwd=Path("/tmp"))
         print("\n| 运行方式 | 单轮 input_tokens |")
@@ -302,6 +358,11 @@ def verify(home: Path) -> None:
         print(f"| 空杯纯聊 agychat | {agychat_tok if agychat_tok is not None else 'N/A'} |\n")
     elif agychat_bin.exists():
         print(f"[check] agychat present at {agychat_bin} (agy not in PATH; skipped probe)")
+    claudechat_bin = home / ".local" / "bin" / "claudechat"
+    if claudechat_bin.exists():
+        print("[bench] claudechat probe ('回复两个字：正常')...")
+        claude_tok = _probe_claude_tokens([str(claudechat_bin), "--output-format", "json"], cwd=Path("/tmp"))
+        print(f"| 空杯纯聊 claudechat | {claude_tok if claude_tok is not None else 'N/A'} |\n")
     if not codex_bin or not codexchat_bin.exists():
         print("[info] codex or ~/.local/bin/codexchat missing; skipping input_tokens benchmark.")
         return
@@ -338,7 +399,11 @@ def main() -> int:
     parser.add_argument("--install", action="store_true", help="Create pure-chat configs and wrapper binaries.")
     parser.add_argument("--force", action="store_true", help="Overwrite existing wrapper files during --install.")
     parser.add_argument("--verify", action="store_true", help="Run single-turn input_tokens benchmark.")
-    parser.add_argument("--effort", default="high", choices=["low", "medium", "high", "max"], help="Default reasoning effort for codexchat.")
+    parser.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh", "max"], help="Default reasoning effort for codexchat.")
+    parser.add_argument("--codex-model", default=None, help="Model for codexchat (default: inherit `model` from ~/.codex/config.toml).")
+    parser.add_argument("--agy-model", default=None, help="Model id for agychat, e.g. gemini-4-carbon-high (default: agy's own setting; see `agy models`).")
+    parser.add_argument("--claude-model", default="fable", help="Model for claudechat: an alias (fable/opus/sonnet) or a full name.")
+    parser.add_argument("--claude-effort", default="high", choices=["low", "medium", "high", "xhigh", "max"], help="Reasoning effort for claudechat.")
     args = parser.parse_args()
 
     if not (args.dry_run or args.install or args.verify):
@@ -354,9 +419,19 @@ def main() -> int:
         print(f"  - {home / '.codex-chat/config.toml'} (inherits provider routing from ~/.codex/config.toml)")
         print(f"  - {home / '.codex-chat/model-catalog.json'} (current model catalog with tool schemas stripped)")
         print(f"  - {home / '.local/bin/codexchat'}")
+        print(f"  - {home / '.claude-chat/prompt.md'}")
+        print(f"  - {home / '.local/bin/claudechat'} (claude -p, no tools/settings/MCP, model {args.claude_model}, effort {args.claude_effort})")
 
     if args.install:
-        install(home, effort=args.effort, force=args.force)
+        install(
+            home,
+            effort=args.effort,
+            force=args.force,
+            codex_model=args.codex_model,
+            agy_model=args.agy_model,
+            claude_model=args.claude_model,
+            claude_effort=args.claude_effort,
+        )
     if args.verify:
         verify(home)
     return 0
