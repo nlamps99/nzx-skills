@@ -54,12 +54,16 @@ exec agy --agent chat{model_flag} "$@"
 
 def claudechat_sh(model: str, effort: str) -> str:
     # --bare 会跳过钥匙串，订阅登录读不到，所以不用；--setting-sources "" 不加载 user/project/local 设置（钩子、插件、权限）
+    # CLAUDECHAT_FORCE_MODEL 放在 "$@" 之后，盖过固定模型和调用方传的 --model（claude 取最后一个）。
+    # Panecast 分享窗口设它为 opus；它出现之前开的分享窗口在 ~/Panecast-Shares 里，同样按 opus。
     return f"""#!/usr/bin/env sh
+force=${{CLAUDECHAT_FORCE_MODEL:-}}
+case "$PWD/" in "$HOME/Panecast-Shares/"*) force=${{force:-opus}} ;; esac
 mkdir -p "$HOME/.claude-empty"
 cd "$HOME/.claude-empty" || exit 1
 exec claude -p --tools "" --system-prompt "$(cat "$HOME/.claude-chat/prompt.md")" \\
   --disable-slash-commands --strict-mcp-config --setting-sources "" \\
-  --no-session-persistence --model {model} --effort {effort} "$@"
+  --no-session-persistence --model {model} --effort {effort} "$@" ${{force:+--model "$force"}}
 """
 
 CODEXCHAT_SH = """#!/usr/bin/env sh
