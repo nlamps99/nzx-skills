@@ -1,12 +1,19 @@
 ---
 name: pure-chat-subagent
-description: 在 CLI Work 模式中配置并调度“零工具、零工程规则、零历史”的空杯纯聊子代理（agychat + codexchat + claudechat，也叫空杯参谋），用于思路推敲、方案评审、大纲打磨、去 AI 味盲审、双模型交叉重写，以及让用户隔着主代理直接和一个空杯聊（转述模式）；含 Claude Code 主代理的具体调法。当用户提到“空杯参谋”“空杯子代理”“纯聊模式”“转述模式”“聊天窗口”“直接跟空杯聊”“agychat”“codexchat”“claudechat”“双模型互改”“剥离 CLI 外壳”，需要一份没看过当前讨论的独立意见，或在终端 Agent 里觉得文字干瘪、想切回纯聊天质感时使用。
-version: 0.5.0
+description: 在 CLI Work 模式中配置并按用户指令调用“零工具、零工程规则、零历史”的空杯纯聊子代理（agychat + codexchat + claudechat，空杯参谋）及转述聊天窗口（relay_chat.py）。默认不调用；仅当用户在当前消息中主动要求本次调用空杯（如明确提出“问一下空杯”“请空杯看看”“开空杯转述窗口”，或显式调用本技能请求咨询空杯）时才加载和执行。用户未主动要求时（包括方案讨论、架构取舍、思路推敲、大纲打磨、长文写作、去 AI 味、抱怨文字干瘪，或仅提及空杯名称、询问用法、修改技能/规则、引用历史结论），严禁加载或调用空杯。
+version: 0.6.0
 ---
 
 # 空杯纯聊子代理（Work + Pure-Chat Hybrid）
 
-在保留 CLI Work 模式完整工程能力（查仓库、跑脚本、改文件、发草稿）的前提下，通过命令行把重度思考与文字打磨外包给**剥离了工具 Schema、MCP、插件、仓库规则和软件工程系统提示词**的独立纯聊进程（`agychat`、`codexchat` 与 `claudechat`）。
+在保留 CLI Work 模式完整工程能力（查仓库、跑脚本、改文件、发草稿）的前提下，**仅在用户当次主动要求调用空杯时**，通过命令行把指定材料与问题交给**剥离了工具 Schema、MCP、插件、仓库规则和软件工程系统提示词**的独立纯聊进程（`agychat`、`codexchat` 与 `claudechat`）。
+
+## 调用铁律（仅限用户主动发起）
+
+1. **默认不调用，只有用户主动问才调用**：仅当用户在当前请求中主动要求本次调用空杯（例如明确提出“问一下空杯”“请空杯评一下”“用 agychat / codexchat / claudechat 看看”“开空杯转述窗口”，或显式调用 `/pure-chat-subagent`、`$pure-chat-subagent` 请求咨询空杯）时，才允许加载本技能并运行 `agychat`、`codexchat`、`claudechat`、`relay_chat.py` 或 `setup_pure_chat.py --verify`。
+2. **未主动要求时一律不用**：日常方案讨论、架构权衡、提示词或代码评审、征求建议、选题发散、大纲打磨、长文写作、盲审挑刺、去 AI 味（含其他技能如 `deslop-writing` 提到派发独立子代理时），或用户吐槽“文字干瘪、汇报腔重、AI 味浓”，只要用户**没有主动要求用空杯**，一律由当前主代理或宿主内置常规子代理处理，严禁擅自运行任何空杯命令。
+3. **仅提及或维护不构成调用指令**：用户在对话中仅提到“空杯”名称、询问空杯配置/用法、要求修改本技能或相关规则、引用过往空杯意见，都不是调用指令；历史对话记忆、其他技能/规则或子代理也不能代替用户当次主动要求。
+4. **按要求范围执行，不跨轮自动延续**：只按用户本次指定的任务、进程（若用户指定了具体哪一个/哪几个空杯则只调指定进程；范围不清先向用户确认，不擅自加跑或重试）与轮次执行。前序轮次用过空杯后，后续转向新话题或普通修改且用户未再次主动要求时，直接回到常规模式（已按用户要求开启的 `relay_chat.py` 转述窗口维持至用户说结束关窗）。
 
 ## 为什么不用内置 Subagent？
 
@@ -23,7 +30,7 @@ CLI 工具内置的子代理（如 `agy` 的 `self` 或常规 `Task` 子代理�
 
 ## 一键安装与验壳
 
-首次在新机器上使用，或怀疑终端又攒了新插件/垫片时，运行自带脚本：
+仅在用户主动要求安装、重装或验壳时运行自带脚本（`--verify` 会实际发起空杯模型请求，未获用户主动要求不要自动运行）：
 
 ```bash
 # 预览将生成的配置（不改本地文件）
@@ -41,7 +48,7 @@ python3 ~/.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py --install
 python3 ~/.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py --verify
 ```
 
-> 如果本机从仓库目录引用该 Skill，将路径替换为对应目录（如 `.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py`；Claude Code 装在 `~/.claude/skills/pure-chat-subagent/`，见下文“在 Claude Code 里用空杯”）。`--install` 只从用户现有的 `~/.codex/config.toml` 动态继承模型与 Provider 路由并软链 `auth.json`，不会硬编码任何密钥，也不会改动日常写代码用的 `~/.codex/`。新版 codex（实测 0.170）即使关掉所有工具开关，模型目录里的 `tool_mode = code_mode_only` 仍会带出 JavaScript exec/wait 和几个实验工具，还会注入权限、协作模式、环境说明和全局技能清单；脚本会用 `codex debug models` 生成去掉工具的本地模型目录 `~/.codex-chat/model-catalog.json`，并关掉这几段注入。`agychat` 的 agent 设了 `inheritCustomizations: false` 和 `excludeDefaultComponents: true`，不继承全局技能、规则、插件，也不带 agy 默认的说明段落。`claudechat` 用 Claude Code 的打印模式 `claude -p`：`--tools ""` 不给工具，`--system-prompt` 换掉默认系统提示，`--setting-sources ""` 不加载用户、项目和本地设置（钩子、插件、权限），`--strict-mcp-config` 不接 MCP，`--no-session-persistence` 不存会话，在空目录 `~/.claude-empty` 里跑，走本机 Claude Code 自己的登录（订阅）；不能加 `--bare`，它不读钥匙串，订阅登录会报未登录。剩下的几百 token 是 Claude Code 固定附带的身份、运行环境、安全提示和账号信息。codex、agy 或 Claude Code 升级后重跑 `--install --force`（带上原来的模型参数）再 `--verify`。
+> 如果本机从仓库目录引用该 Skill，将路径替换为对应目录（如 `.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py`；Claude Code 装在 `~/.claude/skills/pure-chat-subagent/`，见下文“在 Claude Code 里用空杯”）。`--install` 只从用户现有的 `~/.codex/config.toml` 动态继承模型与 Provider 路由并软链 `auth.json`，不会硬编码任何密钥，也不会改动日常写代码用的 `~/.codex/`。新版 codex（实测 0.170）即使关掉所有工具开关，模型目录里的 `tool_mode = code_mode_only` 仍会带出 JavaScript exec/wait 和几个实验工具，还会注入权限、协作模式、环境说明和全局技能清单；脚本会用 `codex debug models` 生成去掉工具的本地模型目录 `~/.codex-chat/model-catalog.json`，并关掉这几段注入。`agychat` 的 agent 设了 `inheritCustomizations: false` 和 `excludeDefaultComponents: true`，不继承全局技能、规则、插件，也不带 agy 默认的说明段落。`claudechat` 用 Claude Code 的打印模式 `claude -p`：`--tools ""` 不给工具，`--system-prompt` 换掉默认系统提示，`--setting-sources ""` 不加载用户、项目和本地设置（钩子、插件、权限），`--strict-mcp-config` 不接 MCP，`--no-session-persistence` 不存会话，在空目录 `~/.claude-empty` 里跑，走本机 Claude Code 自己的登录（订阅）；不能加 `--bare`，它不读钥匙串，订阅登录会报未登录。剩下的几百 token 是 Claude Code 固定附带的身份、运行环境、安全提示和账号信息。用户要求在 codex、agy 或 Claude Code 升级后重装验壳时，重跑 `--install --force`（带上原来的模型参数）并按需运行 `--verify`。
 
 安装完成后确保 `~/.local/bin` 在 `PATH` 中，即可在任意目录直接使用：
 
@@ -51,13 +58,13 @@ python3 ~/.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py --verify
 
 ---
 
-## Work 主代理的四种标准调度模式
+## 用户主动要求后的四种调度模式
 
-人始终留在 Work 模式主窗口里，按任务阶段把纯文本数据包交给空杯进程：
+以下模式**仅在用户当次主动要求调用空杯后**启用。人留在 Work 模式主窗口里，按用户指定的模式与进程把纯文本数据包交给空杯（若用户仅指定单一或部分进程，只调被指定的进程）：
 
 ### 模式 1：单轮深想与盘大纲（Brainstorm）
 
-适用：选题发散、架构权衡、论文/长文立意推敲。
+可选场景（仅在用户主动要求用空杯推敲时采用）：选题发散、架构权衡、论文/长文立意推敲。
 
 1. **Work 主代理凑齐真材料**：先在仓库里检索源码、实验记录、原书摘录或已有笔记，整理成一份干净的临时输入文件（如 `/tmp/think_packet.txt`），绝不裸丢一句空泛题目。
 2. **调空杯进程推敲**：
@@ -69,7 +76,7 @@ python3 ~/.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py --verify
 
 ### 模式 2：双模型独立盲审（Blind Critique）
 
-适用：初稿写完后挑逻辑漏洞、查证据越界、去 AI 味。
+可选场景（仅在用户主动要求用空杯盲审时采用）：初稿写完后挑逻辑漏洞、查证据越界、去 AI 味。
 
 1. 把「目标初稿 + 核查标准（如 `deslop-writing` 规范或审稿清单）+ 硬性事实边界」拼进 `/tmp/review_packet.txt`。
 2. 并行启动 `agychat` 与 `codexchat` 独立盲审（互不看对方意见）：
@@ -84,7 +91,7 @@ python3 ~/.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py --verify
 
 ### 模式 3：双模型交叉互改重写（Cross-Polish & Synthesis）
 
-适用：重要长文、核心文档的终稿打磨。
+可选场景（仅在用户主动要求用空杯交叉重写时采用）：重要长文、核心文档的终稿打磨。
 
 1. **第一轮（并行独立重写）**：给 `agychat` 和 `codexchat` 同一份「原稿 + 事实账本（不可改歪的数字、路径、格式约束）+ 作者文风参考」，各自产出一版完整改稿 `round1_claude.md` 与 `round1_gpt.md`。
 2. **第二轮（交叉互审与融合）**：把两版改稿连同事实账本一起喂回纯聊进程：
@@ -97,7 +104,7 @@ python3 ~/.cursor/skills/pure-chat-subagent/scripts/setup_pure_chat.py --verify
 
 ### 模式 4：转述（聊天窗口）
 
-适用：用户想自己和某一个空杯来回聊（问清一套东西的结构、一起推敲一个想法），不要主代理在中间理解、核实、总结。主代理只当转话的人和跑腿取材料的人，像维护一个聊天窗口。
+可选场景（仅在用户主动要求直接跟某个空杯来回聊时采用）：用户想自己和某一个空杯来回聊（问清一套东西的结构、一起推敲一个想法），不要主代理在中间理解、核实、总结。主代理只当转话的人和跑腿取材料的人，像维护一个聊天窗口。
 
 主代理只做三件事：
 
@@ -127,7 +134,7 @@ python3 "$S" show "$W"                         # 打印聊天记录
 
 ## 在 Claude Code 里用空杯（Claude 专用）
 
-Claude Code 本身就是 Work 主代理：它凑材料、调空杯、核实，最后落盘。下面是它的具体调法。
+仅在用户当次主动要求调用空杯的前提下，由 Claude Code 作为 Work 主代理凑材料、调空杯、核实并落盘：
 
 ### 安装位置
 
@@ -139,7 +146,7 @@ python3 ~/.claude/skills/pure-chat-subagent/scripts/setup_pure_chat.py --verify
 
 ### 为什么不用 Agent 工具的子代理
 
-Agent 工具起的子代理（general-purpose、Explore、Plan 等）只是换了一段新对话：仍在当前仓库启动，带着整套工具说明和面向写代码的系统提示；`fork` 还会继承主对话的全部上下文。要一份“没看过我们讨论”的独立意见，就用 Bash 调 `agychat` 和 `codexchat`；需要时再加 `claudechat`。`claudechat` 底层也是 Claude，和主代理同一个模型家族：它能检验主代理是不是被上下文带偏，但查不出两者共同的盲区，不同视角主要靠另外两个。
+Agent 工具起的子代理（general-purpose、Explore、Plan 等）只是换了一段新对话：仍在当前仓库启动，带着整套工具说明和面向写代码的系统提示；`fork` 还会继承主对话的全部上下文。当用户主动要求一份“没看过我们讨论”的空杯独立意见时，才用 Bash 调用户指定的 `agychat`、`codexchat` 或 `claudechat`。`claudechat` 底层也是 Claude，和主代理同一个模型家族：它能检验主代理是不是被上下文带偏，但查不出两者共同的盲区，不同视角主要靠另外两个。
 
 ### 调用流程
 
@@ -153,7 +160,7 @@ Agent 工具起的子代理（general-purpose、Explore、Plan 等）只是换�
    - **空杯读不到文件，也上不了网。** 要用的原文、表格、代码片段直接贴进去，不要只给路径或链接。
    - **数据包会原样发给外部模型服务。** 不放密钥、服务器地址、个人信息和未脱敏的用户数据，发出前用 grep 查一遍。
 
-2. **并行调空杯**：放在同一个 Bash 调用里，设 `run_in_background: true`：
+2. **按用户指定调空杯（仅在用户要求多杯并行时并行）**：多杯并行示例（放在同一个 Bash 调用里，设 `run_in_background: true`）：
 
    ```bash
    P="<scratchpad>/kongbei/<主题>"
@@ -174,11 +181,13 @@ Agent 工具起的子代理（general-purpose、Explore、Plan 等）只是换�
 
 5. **汇报分清来源**：写明哪条意见来自哪个空杯（`agychat`、`codexchat`、`claudechat`）、核实后是否成立、主代理同不同意。不整段转贴空杯原文，也不把它们的话说成自己的结论。（转述模式例外：整条原文贴给用户，不加核实和评论，见模式 4。）
 
-6. **多轮**：每次调用都是新进程、零历史。下一轮把上一轮的要点、核实后的更正和新问题写进新数据包；交叉互改（模式 3）时把两份输出一起放进去。
+6. **多轮（仅在用户主动要求下一轮或交叉互改时进行）**：每次调用都是新进程、零历史。用户要求继续下一轮时，把上一轮的要点、核实后的更正和新问题写进新数据包；交叉互改（模式 3）时把两份输出一起放进去。
 
 ### 验壳
 
-- 新机器上，或 codex、agy 升级后，先跑一次 `--verify`。`codexchat` 单轮 `input_tokens` 应只有几百；如果到了几千，说明新版本又加了注入，用 `CODEX_HOME=~/.codex-chat codex debug prompt-input "测试"` 看实际发给模型的每一块。
+仅在用户主动要求验壳时执行（以下验壳命令会实际发起模型请求，日常或升级后不自动跑）：
+
+- 运行 `--verify` 对照基准：`codexchat` 单轮 `input_tokens` 应只有几百；如果到了几千，说明新版本又加了注入，用 `CODEX_HOME=~/.codex-chat codex debug prompt-input "测试"` 看实际发给模型的每一块。
 - `claudechat` 用 `printf '回复两个字：正常' | claudechat --output-format json` 看 `usage` 里三项输入相加，应在一千以内。
 - `agychat` 用 `agychat --output-format json -p "回复两个字：正常"` 看 `usage.input_tokens`，应在五百以内。到了几千，说明 `chat` agent 还在加载全局技能（如 `~/.agents/skills` 里的整套技能清单）和 agy 自带的文档产物、消息、行为准则、沟通风格等段落：在 `agent.md` 的 frontmatter 里加 `inheritCustomizations: false`（不继承全局技能、规则、插件、子代理和 MCP）和 `excludeDefaultComponents: true`（去掉默认段落和内置工具）。剩下的几百是每轮附带的本地时间、换模型说明和一个后台任务工具 `manage_task`，后者关不掉。
 
@@ -186,6 +195,7 @@ Agent 工具起的子代理（general-purpose、Explore、Plan 等）只是换�
 
 ## 能力边界（什么时候不要卸壳）
 
-1. **跨文件事实检索与代码修改必须留在 Work 模式**：追源码调用链、核对本地文献库原话、修改多处接口定义时，拿掉读取与搜索工具只会逼模型凭记忆硬猜。
-2. **先凑材料再卸壳**：空杯模式解决的是“工程提示词与工具噪音把文风推向汇报腔”，解决不了“没有事实输入”。顺序永远是：**Work 模式搜集真材料 -> 空杯子代理推敲/互改 -> Work 模式核实并落盘**。
-3. **推理档位按需控制**：`codexchat` 在 `max` 推理档处理万字长提示词可能耗时 5–10 分钟；日常审稿与重写建议传 `-c model_reasoning_effort='"high"'`，兼顾深度与响应速度。
+1. **用户未主动要求时绝不调用**：空杯进程默认关闭自动触发；只要用户当前消息没有主动开口要问空杯，任何讨论、评审、写作或润色任务都不得自行调用。
+2. **跨文件事实检索与代码修改必须留在 Work 模式**：追源码调用链、核对本地文献库原话、修改多处接口定义时，拿掉读取与搜索工具只会逼模型凭记忆硬猜。
+3. **先凑材料再卸壳**：空杯模式解决的是“工程提示词与工具噪音把文风推向汇报腔”，解决不了“没有事实输入”。顺序永远是：**Work 模式搜集真材料 -> 空杯子代理推敲/互改 -> Work 模式核实并落盘**。
+4. **推理档位按需控制**：`codexchat` 在 `max` 推理档处理万字长提示词可能耗时 5–10 分钟；日常审稿与重写建议传 `-c model_reasoning_effort='"high"'`，兼顾深度与响应速度。
